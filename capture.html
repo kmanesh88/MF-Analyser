@@ -60,7 +60,7 @@ main{max-width:980px;margin:0 auto;padding:20px}
 .txt{border-left:3px solid var(--line);padding-left:10px}
 .utt.client .txt{border-left-color:var(--client)}
 .spk{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.5px}
-.spk.client{color:var(--client)} .spk.colleague{color:#f0a83a} .spk.advisor{color:var(--advisor)} .spk.other{color:var(--muted)}
+.spk.client{color:var(--client)} .spk.colleague{color:#f0a83a} .spk.presenter{color:#2fbf71} .spk.advisor{color:var(--advisor)} .spk.other{color:var(--muted)}
 .cm{font-size:15px;margin:2px 0} .en{color:var(--muted);font-size:13px}
 .tags{display:grid;grid-template-columns:2fr 1.2fr auto 2fr auto;gap:8px;margin-top:10px;align-items:center}
 .tags select,.tags input{padding:6px 8px;font-size:13px}
@@ -119,11 +119,11 @@ main{max-width:980px;margin:0 auto;padding:20px}
         </div>
         <div>
           <label>Conversation</label>
-          <select id="ctype"><option value="client">With a client</option><option value="team">With my team (RMs)</option></select>
+          <select id="ctype"><option value="client">Client meeting (incl. family)</option><option value="rm">With RMs</option><option value="org_call">Organisation / team call</option></select>
         </div>
         <div>
           <label>Speakers</label>
-          <select id="speakers"><option>2</option><option>3</option><option>4</option></select>
+          <select id="speakers"><option value="0" selected>Auto-detect</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>8</option><option>10</option></select>
         </div>
       </div>
       <div style="margin-top:14px">
@@ -416,6 +416,8 @@ function uploadBlob(p){
 
 /* ================================================================ REVIEW: list */
 const PROC = ["uploaded","transcribing","tagging"];
+const CTYPE_LABEL = { client:"Client meeting", rm:"RM conversation", team:"RM conversation", org_call:"Organisation call" };
+const ROLE_LIST = ["advisor","client","colleague","presenter","other"];
 function badge(s){ const cls = s==="ready"?"b-ready": s==="failed"?"b-failed":"b-proc"; return `<span class="badge ${cls}">${esc(s)}</span>`; }
 async function loadSessions(){
   clearTimeout(loadSessions._t);
@@ -436,7 +438,7 @@ async function loadSessions(){
   box.innerHTML = head + state.sessions.map(s => `
     <div class="item" data-id="${esc(s.id)}">
       <div style="flex:1">
-        <div><strong>${esc(s.client_id||(s.conversation_type==="team"?"Team conversation":"No client"))}</strong> <span class="muted small">· ${s.conversation_type==="team"?"team · ":""}${esc((s.channel||"").replace("_"," "))} · ${esc(s.detected_language||s.language_hint||"auto")}</span></div>
+        <div><strong>${esc(s.client_id||CTYPE_LABEL[s.conversation_type]||"No client")}</strong> <span class="muted small">· ${esc(CTYPE_LABEL[s.conversation_type]||"Client meeting")} · ${esc((s.channel||"").replace("_"," "))} · ${esc(s.detected_language||s.language_hint||"auto")}</span></div>
         <div class="muted small">${esc(new Date(s.recorded_at||s.created_at).toLocaleString())} · ${fmt(s.duration_sec)}${s.status==="ready" ? ` · ${s.utterance_count} lines · ${s.reviewed_count||0} reviewed` : ""}${s.error? ` · <span style="color:var(--red)">${esc(s.error)}</span>`:""}</div>
       </div>${badge(s.status)}</div>`).join("");
   bindHead();
@@ -459,43 +461,48 @@ function renderDetail(){
   const speakers = s.speakers || [...new Set(U.map(u=>u.speaker_id))].sort();
   const smap = s.speaker_map || {};
   const sample = sp => (U.find(u=>u.speaker_id===sp)?.text_codemix || "").slice(0,60);
-  const isQ = u => ["client","colleague"].includes(roleOf(u));
-  const clientUtts = U.filter(isQ);
-  const reviewed = clientUtts.filter(u=>u.reviewed).length;
+  const clientUtts = U;                       // every line is taggable, whoever spoke
+  const reviewed = U.filter(u=>u.reviewed).length;
   let shown = U;
-  if (state.filterClient) shown = shown.filter(u=>isQ(u) || roleOf(u)==="advisor");
-  if (state.filterUnreviewed) shown = shown.filter(u=>isQ(u) && !u.reviewed);
+  if (state.filterUnreviewed) shown = shown.filter(u=>!u.reviewed);
 
   $("#sessionDetail").innerHTML = `
   <div class="card">
     <div class="row" style="justify-content:space-between">
       <button class="ghost" id="backBtn">← All recordings</button>${badge(s.status)}
     </div>
-    <h3 style="margin:14px 0 2px">${esc(s.client_id||"No client")}</h3>
+    <h3 style="margin:14px 0 2px">${esc(s.client_id||CTYPE_LABEL[s.conversation_type]||"No client")}</h3>
+    <div class="row" style="margin:8px 0">
+      <select id="detCtype" style="width:auto">${["client","rm","org_call"].map(c=>`<option value="${c}" ${(s.conversation_type==="team"?"rm":s.conversation_type)===c?"selected":""}>${CTYPE_LABEL[c]}</option>`).join("")}</select>
+      <input id="detClient" placeholder="Client ID (optional)" value="${esc(s.client_id||"")}" style="width:200px">
+      <button class="ghost" id="detSave">Save &amp; re-tag</button>
+      <span class="muted small">Speakers found: ${speakers.length}${s.num_speakers?` (fixed at ${s.num_speakers})`:" (auto)"}</span>
+    </div>
     <div class="muted small">${esc(new Date(s.recorded_at||s.created_at).toLocaleString())} · ${esc((s.channel||"").replace("_"," "))} · ${esc(s.detected_language||s.language_hint||"auto")} · ${fmt(s.duration_sec)}</div>
     ${s.error? `<div class="banner err" style="margin-top:12px">${esc(s.error)}</div>`:""}
     <audio id="detAudio" controls preload="none" style="width:100%;margin-top:12px"></audio>
     ${speakers.length && s.status==="ready" ? `<div style="margin-top:14px"><label>Who is who ${s.speaker_map_source==="ai"?'<span class="aiflag">· AI guess, please check</span>':""}</label>
       <div class="grid">${speakers.map(sp=>`<div><select data-sp="${esc(sp)}" class="spSel">
-        ${["advisor","client","colleague","other"].map(r=>`<option value="${r}" ${smap[sp]===r?"selected":""}>Speaker ${esc(sp)} = ${r}</option>`).join("")}</select>
+        ${ROLE_LIST.map(r=>`<option value="${r}" ${smap[sp]===r?"selected":""}>Speaker ${esc(sp)} = ${r}</option>`).join("")}</select>
         <div class="muted small" style="margin-top:4px">“${esc(sample(sp))}…”</div></div>`).join("")}</div></div>`:""}
     <div class="row" style="margin-top:14px;justify-content:space-between">
       <div class="row">
-        <label class="row small" style="margin:0;gap:6px"><input type="checkbox" id="fUnrev" style="width:auto" ${state.filterUnreviewed?"checked":""}> Unreviewed client lines only</label>
+        <label class="row small" style="margin:0;gap:6px"><input type="checkbox" id="fUnrev" style="width:auto" ${state.filterUnreviewed?"checked":""}> Unreviewed lines only</label>
       </div>
       <div class="row">
-        <span class="muted small">${reviewed}/${clientUtts.length} ${s.conversation_type==="team"?"team":"client"} lines reviewed</span>
+        <span class="muted small">${reviewed}/${clientUtts.length} lines reviewed</span>
         ${s.status==="ready" && reviewed<clientUtts.length ? `<button class="ghost" id="bulkBtn">Accept remaining AI tags</button>`:""}
       </div>
     </div>
   </div>
 
+  ${s.insights ? insightsHTML(s) : ""}
   ${s.status==="ready" ? `<div class="card" id="uttList">${shown.map(u=>uttHTML(u,T)).join("") || '<div class="muted">Nothing to show.</div>'}</div>`
     : PROC.includes(s.status) ? `<div class="card muted">Processing… this page refreshes automatically. A 30-minute meeting usually takes a few minutes.</div>` : ""}
 
   <div class="row" style="margin-bottom:30px">
     <button class="ghost" id="retagBtn" ${s.status!=="ready"&&s.status!=="failed"?"disabled":""}>Re-run AI tagging</button>
-    <button class="ghost" id="reprocBtn" ${PROC.includes(s.status)?"disabled":""}>Re-transcribe</button>
+    <button class="ghost" id="reprocBtn" ${PROC.includes(s.status)?"disabled":""}>Re-transcribe (auto speakers)</button>
     <button class="danger" id="delBtn">Move to Trash</button>
   </div>`;
 
@@ -504,10 +511,36 @@ function renderDetail(){
   $$(".spSel").forEach(sel => sel.onchange = saveSpeakers);
   $("#bulkBtn") && ($("#bulkBtn").onclick = bulkConfirm);
   $("#retagBtn").onclick = () => reprocess("tag");
-  $("#reprocBtn").onclick = () => reprocess("all");
+  $("#reprocBtn").onclick = async () => {
+    try { await api(`/sessions/${state.detail.session.id}`, { method:"PATCH", headers:{"Content-Type":"application/json"},
+            body: JSON.stringify({ num_speakers: 0, conversation_type: $("#detCtype").value }) }); } catch(e){ return toast(e.message); }
+    reprocess("all"); };
   $("#delBtn").onclick = deleteSession;
+  $("#detSave").onclick = async () => {
+    try { await api(`/sessions/${s.id}`, { method:"PATCH", headers:{"Content-Type":"application/json"},
+            body: JSON.stringify({ conversation_type: $("#detCtype").value, client_id: $("#detClient").value }) });
+          await api(`/sessions/${s.id}/reprocess?stage=tag`, { method:"POST" }); toast("Saved — re-tagging"); openDetail(s.id); }
+    catch(e){ toast(e.message); } };
+  $("#insApprove") && ($("#insApprove").onclick = () => decideInsight(s.id, "approved"));
+  $("#insReject") && ($("#insReject").onclick = () => decideInsight(s.id, "rejected"));
   $$("#uttList .ts").forEach(b => b.onclick = () => seek(+b.dataset.t));
-  $$("#uttList .utt.client").forEach(bindTagRow);
+  $$("#uttList .utt.tagrow").forEach(bindTagRow);
+}
+function insightsHTML(s){
+  const x = s.insights || {};
+  const li = a => (a||[]).map(v=>`<li>${esc(v)}</li>`).join("");
+  return `<div class="card"><div class="row" style="justify-content:space-between"><strong>Market context for Fluid</strong>
+      <span class="row"><button class="primary" id="insApprove">Approve for Fluid</button><button class="ghost" id="insReject">Reject</button></span></div>
+    <div class="muted small" style="margin:6px 0">From the call on ${esc(x.call_date||"")}; Fluid shows it until <b>${esc(x.valid_until||"—")}</b>. Approve only what you want RMs to repeat to clients.</div>
+    <p>${esc(x.summary||"")}</p>
+    ${(x.house_views||[]).length?`<div><b>House view</b><ul>${(x.house_views||[]).map(h=>`<li><b>${esc(h.asset)}</b>: ${esc(h.stance)} — ${esc(h.rationale||"")}</li>`).join("")}</ul></div>`:""}
+    ${(x.events||[]).length?`<div><b>Events to watch</b><ul>${(x.events||[]).map(e=>`<li>${esc(e.date||"")} — ${esc(e.event)}${e.why_it_matters?` (${esc(e.why_it_matters)})`:""}</li>`).join("")}</ul></div>`:""}
+    ${(x.data_points||[]).length?`<div><b>Data points</b><ul>${(x.data_points||[]).map(d=>`<li>${esc(d.fact)}${d.as_of?` <span class="muted">(${esc(d.as_of)})</span>`:""}</li>`).join("")}</ul></div>`:""}
+    ${(x.talking_points||[]).length?`<div><b>Talking points</b><ul>${li(x.talking_points)}</ul></div>`:""}</div>`;
+}
+async function decideInsight(id, status){
+  try { await api(`/insights/${id}`, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ status }) });
+        toast(status==="approved" ? "Approved — Fluid will show it" : "Rejected"); } catch(e){ toast(e.message); }
 }
 function uttHTML(u, T){
   const role = roleOf(u);
@@ -515,13 +548,17 @@ function uttHTML(u, T){
     <div class="txt"><div class="spk ${role}">${role} · ${esc(u.speaker_id)}</div>
     <div class="cm">${esc(u.text_codemix)}</div>
     ${u.text_en||u.text_en_human ? `<div class="en">${esc(u.text_en_human||u.text_en)}</div>`:""}`;
-  if (role !== "client" && role !== "colleague") return `<div class="utt ${role}">${base}</div></div>`;
   const t = u.human_tags || u.ai_tags || {};
-  const intents = {...T.intents}; if (t.intent && !intents[t.intent]) intents[t.intent] = "(custom)";
-  delete intents.advisor_turn;
-  return `<div class="utt client ${role} ${u.reviewed?"reviewed":""}" data-i="${u.i}">${base}
+  const ask = T.ask_intents || T.intents || {}, speak = T.speak_intents || {};
+  const known = {...ask, ...speak};
+  const opt = ([k,v]) => `<option value="${esc(k)}" title="${esc(v)}" ${t.intent===k?"selected":""}>${esc(k.replaceAll("_"," "))}</option>`;
+  const custom = t.intent && !known[t.intent] ? `<optgroup label="Custom">${opt([t.intent,"custom"])}</optgroup>` : "";
+  const speakFirst = ["advisor","presenter"].includes(role);
+  const gA = `<optgroup label="Asks / concerns">${Object.entries(ask).map(opt).join("")}</optgroup>`;
+  const gS = `<optgroup label="Explains / advises">${Object.entries(speak).map(opt).join("")}</optgroup>`;
+  return `<div class="utt tagrow client ${role} ${u.reviewed?"reviewed":""}" data-i="${u.i}">${base}
     <div class="tags">
-      <select class="wide f-intent">${Object.entries(intents).map(([k,v])=>`<option value="${esc(k)}" ${t.intent===k?"selected":""}>${esc(k.replaceAll("_"," "))}</option>`).join("")}<option value="__new">+ new intent…</option></select>
+      <select class="wide f-intent">${custom}${speakFirst ? gS + gA : gA + gS}<option value="__new">+ new intent…</option></select>
       <select class="f-emo">${T.emotions.map(e=>`<option ${t.emotion===e?"selected":""}>${esc(e)}</option>`).join("")}</select>
       <div class="inten f-int">${[1,2,3].map(n=>`<button data-n="${n}" class="${(t.intensity||1)===n?"on":""}">${n}</button>`).join("")}</div>
       <input class="wide f-ent" placeholder="Funds / amounts mentioned" value="${esc((t.entities||[]).join(", "))}">
@@ -546,7 +583,7 @@ function bindTagRow(row){
       await api(`/sessions/${state.detail.session.id}/utterances/${i}`, { method:"PATCH", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body) });
       const u = state.detail.utterances.find(x=>x.i===i); u.reviewed = true; u.human_tags = {...body};
       row.classList.add("reviewed"); btn.textContent = "✓ Saved"; row.querySelector(".aiflag")?.remove();
-      const next = [...$$("#uttList .utt.client")].find(r => +r.dataset.i > i && !r.classList.contains("reviewed"));
+      const next = [...$$("#uttList .utt.tagrow")].find(r => +r.dataset.i > i && !r.classList.contains("reviewed"));
       next?.scrollIntoView({behavior:"smooth", block:"center"});
     } catch(e){ toast("Save failed: "+e.message); }
     btn.disabled = false;
@@ -587,11 +624,11 @@ async function loadStats(){
     <div class="kpis">
       <div><div class="kpi">${s.sessions}</div><div class="muted small">recordings</div></div>
       <div><div class="kpi">${s.hours}</div><div class="muted small">hours of audio</div></div>
-      <div><div class="kpi">${s.client_utterances}</div><div class="muted small">client lines</div></div>
+      <div><div class="kpi">${s.client_utterances}</div><div class="muted small">tagged lines</div></div>
       <div><div class="kpi">${s.reviewed}</div><div class="muted small">reviewed (gold)</div></div>
     </div>
-    <div class="muted small" style="margin-top:10px">By channel: ${Object.entries(s.by_channel).map(([k,v])=>`${esc(k.replace("_"," "))} ${v}`).join(" · ")} &nbsp;|&nbsp; By language: ${Object.entries(s.by_language).map(([k,v])=>`${esc(k)} ${v}`).join(" · ")||"—"}</div>
-    <h4 style="margin:22px 0 8px">Client intents <span class="muted small">(dark = reviewed)</span></h4>
+    <div class="muted small" style="margin-top:10px">${s.by_conversation_type?`By type: ${Object.entries(s.by_conversation_type).map(([k,v])=>`${esc(CTYPE_LABEL[k]||k)} ${v}`).join(" · ")} &nbsp;|&nbsp; `:""}By channel: ${Object.entries(s.by_channel).map(([k,v])=>`${esc(k.replace("_"," "))} ${v}`).join(" · ")} &nbsp;|&nbsp; By language: ${Object.entries(s.by_language).map(([k,v])=>`${esc(k)} ${v}`).join(" · ")||"—"}</div>
+    <h4 style="margin:22px 0 8px">Intents — all speakers <span class="muted small">(dark = reviewed)</span></h4>
     ${intents.map(([k,v])=>`<div class="bar"><div class="lbl">${esc(k.replaceAll("_"," "))}</div><div class="track"><i style="width:${v.total/max*100}%"></i><b style="width:${v.reviewed/max*100}%"></b></div><div class="n">${v.reviewed}/${v.total}</div></div>`).join("") || '<div class="muted">No tagged client lines yet.</div>'}
     <div class="row" style="margin-top:20px">
       <button class="primary" id="expGold">Export reviewed lines (JSONL)</button>
