@@ -83,6 +83,7 @@ main{max-width:980px;margin:0 auto;padding:20px}
     <button data-tab="record" class="on">Record</button>
     <button data-tab="review">Review</button>
     <button data-tab="dataset">Dataset</button>
+    <button data-tab="voice">My voice</button>
   </nav>
   <div id="who"></div>
 </header>
@@ -176,6 +177,40 @@ main{max-width:980px;margin:0 auto;padding:20px}
     <div id="sessionDetail" class="hide"></div>
   </section>
 
+  <!-- VOICE -->
+  <section id="tab-voice" class="hide">
+    <div class="card">
+      <div class="row" style="justify-content:space-between"><strong>Your voiceprint</strong><span id="vStatus" class="muted small">Checking…</span></div>
+      <p class="muted small">Fluid and Capture use this to know which voice is yours, so they can prepare material when <i>others</i> ask and follow-ups after <i>you</i> answer.
+        It is computed on our server from your recording; the recording itself is not stored.</p>
+      <ol class="small" style="line-height:1.7">
+        <li>Sit where you usually take meetings, laptop mic, normal voice.</li>
+        <li>Press <b>Start</b> and read the passage below, then talk freely for 30 seconds in Malayalam or Tamil — the way you speak to clients.</li>
+        <li>Aim for 60–90 seconds. Re-enrol any time (different room, phone vs laptop) — each one refines the voiceprint.</li>
+      </ol>
+      <div class="card" style="background:var(--panel2);font-size:15px;line-height:1.7">
+        Good morning. Let us go through your portfolio today. Equity markets have been volatile, but your horizon is long, so short-term falls matter less.
+        Your SIPs should continue. On the debt side, short-duration funds make sense given where interest rates are heading.
+        If you redeem the small-cap fund before one year, the gain is taxed at twenty percent; after a year it is twelve and a half percent above one lakh twenty-five thousand.
+        Gold is around eight percent of the portfolio, so we will rebalance only if it crosses ten. Do you have any big expenses coming up in the next two years?
+        <div class="muted small" style="margin-top:8px">Then switch to Malayalam / Tamil and explain any recent client situation in your own words.</div>
+      </div>
+      <div class="recwrap">
+        <button id="vRec" style="width:84px;height:84px;border-radius:50%;background:var(--red);color:#fff;font-weight:600">Start</button>
+        <div id="vTimer" style="font-size:24px;font-variant-numeric:tabular-nums">00:00</div>
+        <div class="row"><button class="primary hide" id="vStop">Stop &amp; save voiceprint</button></div>
+      </div>
+      <div id="vOut"></div>
+    </div>
+    <div class="card">
+      <div class="row" style="justify-content:space-between"><strong>Calibrate &amp; test</strong>
+        <span class="row"><button class="ghost" data-vtest="me">Test with MY voice (8 s)</button><button class="ghost" data-vtest="other">Test with SOMEONE ELSE (8 s)</button></span></div>
+      <p class="muted small">Do each at least twice (ideally with a colleague and a family member for “someone else”). Fluid then sets your personal threshold between the two — this is what makes recognition reliable.</p>
+      <div id="vTestOut"></div>
+      <div class="row" style="margin-top:10px"><button class="danger" id="vDelete">Delete my voiceprint</button></div>
+    </div>
+  </section>
+
   <!-- DATASET -->
   <section id="tab-dataset" class="hide">
     <div id="statsBox" class="card"></div>
@@ -240,6 +275,7 @@ function showTab(t){
   $$("main > section[id^=tab-]").forEach(s => s.classList.toggle("hide", s.id !== "tab-"+t));
   if (t==="review") { closeDetail(); loadSessions(); }
   if (t==="dataset") loadStats();
+  if (t==="voice") loadVoice();
 }
 
 /* ================================================================ CLIENTS */
@@ -476,7 +512,8 @@ function renderDetail(){
       <select id="detCtype" style="width:auto">${["client","rm","org_call"].map(c=>`<option value="${c}" ${(s.conversation_type==="team"?"rm":s.conversation_type)===c?"selected":""}>${CTYPE_LABEL[c]}</option>`).join("")}</select>
       <input id="detClient" placeholder="Client ID (optional)" value="${esc(s.client_id||"")}" style="width:200px">
       <button class="ghost" id="detSave">Save &amp; re-tag</button>
-      <span class="muted small">Speakers found: ${speakers.length}${s.num_speakers?` (fixed at ${s.num_speakers})`:" (auto)"}</span>
+      <span class="muted small">Speakers found: ${speakers.length}${s.num_speakers?` (fixed at ${s.num_speakers})`:" (auto)"}${
+        s.voice_match ? (s.me_speaker!=null ? ` · your voice = speaker ${esc(s.me_speaker)}` : (s.voice_match.mixed_speakers||[]).length ? " · your voice found inside a merged speaker (lines marked “you”)" : " · your voice not found") : " · no voiceprint used"}</span>
     </div>
     <div class="muted small">${esc(new Date(s.recorded_at||s.created_at).toLocaleString())} · ${esc((s.channel||"").replace("_"," "))} · ${esc(s.detected_language||s.language_hint||"auto")} · ${fmt(s.duration_sec)}</div>
     ${s.error? `<div class="banner err" style="margin-top:12px">${esc(s.error)}</div>`:""}
@@ -545,7 +582,7 @@ async function decideInsight(id, status){
 function uttHTML(u, T){
   const role = roleOf(u);
   const base = `<button class="ts" data-t="${u.start}">▶ ${fmt(u.start)}</button>
-    <div class="txt"><div class="spk ${role}">${role} · ${esc(u.speaker_id)}</div>
+    <div class="txt"><div class="spk ${role}">${role} · ${esc(u.speaker_id)}${(u.me_score||0) >= 0.6 ? ' <span class="badge b-ready" title="Voice match ' + u.me_score + '">you</span>' : ''}</div>
     <div class="cm">${esc(u.text_codemix)}</div>
     ${u.text_en||u.text_en_human ? `<div class="en">${esc(u.text_en_human||u.text_en)}</div>`:""}`;
   const t = u.human_tags || u.ai_tags || {};
@@ -613,6 +650,54 @@ async function deleteSession(){
   if (!confirm("Move this recording to Trash? You can restore it for 30 days.")) return;
   try { await api(`/sessions/${state.detail.session.id}`, { method:"DELETE" }); closeDetail(); loadSessions(); toast("Moved to Trash (restorable for 30 days)"); } catch(e){ toast(e.message); }
 }
+
+/* ================================================================ VOICE */
+async function loadVoice(){
+  try { const p = await api("/voice/profile");
+    $("#vStatus").innerHTML = p.enrolled ? `<span class="badge b-ready">enrolled</span> ${p.speech_sec}s of speech · ${p.enrollments} recording(s) · ${p.threshold ? "calibrated at " + p.threshold : "not calibrated yet"}` : `<span class="badge b-failed">not enrolled</span>`;
+  } catch(e){ $("#vStatus").textContent = e.message; }
+}
+const VRec = { mr:null, chunks:[], t0:0, tick:0, stream:null };
+async function vStart(maxSec, onDone){
+  const stream = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:false, noiseSuppression:false, autoGainControl:true } });
+  const mime = pickMime(); VRec.stream = stream; VRec.chunks = [];
+  const mr = new MediaRecorder(stream, mime ? { mimeType:mime } : undefined); VRec.mr = mr;
+  mr.ondataavailable = e => e.data.size && VRec.chunks.push(e.data);
+  mr.onstop = () => { stream.getTracks().forEach(t=>t.stop()); clearInterval(VRec.tick); onDone(new Blob(VRec.chunks, { type: mr.mimeType || mime })); VRec.mr = null; };
+  mr.start(1000); VRec.t0 = Date.now();
+  VRec.tick = setInterval(() => { const s = (Date.now()-VRec.t0)/1000; $("#vTimer").textContent = fmt(s); if (maxSec && s >= maxSec) mr.stop(); }, 250);
+}
+async function vUpload(path, blob){
+  const fd = new FormData(); fd.append("file", blob, "voice" + extFor(blob.type || ""));
+  return api(path, { method:"POST", body: fd });
+}
+$("#vRec").onclick = async () => {
+  if (VRec.mr) return;
+  try { await vStart(180, async blob => {
+      $("#vStop").classList.add("hide"); $("#vRec").textContent = "Start"; $("#vOut").innerHTML = '<div class="muted">Building voiceprint…</div>';
+      try { const r = await vUpload("/voice/enroll", blob);
+        $("#vOut").innerHTML = `<div class="banner" style="background:#12321f;border-color:#1f5a36;color:#bdf5d3">Saved — ${r.speech_sec}s of speech, quality: <b>${esc(r.quality)}</b>. Recording ${r.enrollments} of your voiceprint.</div>`;
+        loadVoice(); } catch(e){ $("#vOut").innerHTML = `<div class="banner err">${esc(e.message)}</div>`; } });
+    $("#vRec").textContent = "Recording"; $("#vStop").classList.remove("hide"); $("#vOut").innerHTML = "";
+  } catch(e){ toast("Microphone access denied: " + e.message); }
+};
+$("#vStop").onclick = () => VRec.mr && VRec.mr.stop();
+$$("[data-vtest]").forEach(btn => btn.onclick = async () => {
+  if (VRec.mr) return;
+  const label = btn.dataset.vtest;
+  $("#vTestOut").innerHTML = `<div class="muted">Listening for 8 seconds — ${label === "me" ? "you speak" : "let someone else speak"}…</div>`;
+  try { await vStart(8, async blob => {
+      try { const r = await vUpload("/voice/verify?label=" + label, blob);
+        const right = (label === "me") === r.is_you;
+        $("#vTestOut").innerHTML = `<div class="banner ${right ? "" : "err"}" style="${right ? "background:#12321f;border-color:#1f5a36;color:#bdf5d3" : ""}">
+          ${r.is_you ? "Recognised as you" : "Not recognised as you"} ${right ? "✓ correct" : "✕ wrong"} — similarity ${r.score}, threshold ${r.threshold}
+          ${r.calibrated ? "(calibrated to your voice)" : `(calibration needs 2+ of each: you ${r.samples.me}, others ${r.samples.other})`}</div>`;
+        loadVoice();
+      } catch(e){ $("#vTestOut").innerHTML = `<div class="banner err">${esc(e.message)}</div>`; } });
+  } catch(e){ toast("Microphone access denied: " + e.message); }
+});
+$("#vDelete").onclick = async () => { if (!confirm("Delete your voiceprint? Fluid will stop recognising your voice until you enrol again.")) return;
+  try { await api("/voice/profile", { method:"DELETE" }); toast("Voiceprint deleted"); loadVoice(); } catch(e){ toast(e.message); } };
 
 /* ================================================================ DATASET */
 async function loadStats(){
