@@ -261,7 +261,7 @@ $("#signinBtn").onclick = () => auth.signInWithPopup(new firebase.auth.GoogleAut
 
 async function api(path, opts={}) {
   const token = await state.user.getIdToken();
-  const res = await fetch(CONFIG.API_BASE + "/capture" + path, {...opts,
+  const res = await fetch(CONFIG.API_BASE + (path.startsWith("/voice/") ? "" : "/capture") + path, {...opts,
     headers:{...(opts.headers||{}), Authorization:"Bearer "+token}});
   if (!res.ok) { let m = await res.text(); try{ m = JSON.parse(m).detail || m; }catch(_){} throw new Error(m || res.status); }
   return (res.headers.get("content-type")||"").includes("json") ? res.json() : res;
